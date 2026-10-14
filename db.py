@@ -3,10 +3,33 @@ db.py
 ─────
 SQLite connection + schema for the wrestling booking simulator.
 
-One SCHEMA_SQL string, applied once via executescript() and guarded by
-PRAGMA user_version so re-running init_schema() on an already-initialized
-database is a no-op. Every connection turns foreign keys on explicitly --
-SQLite defaults that off per-connection.
+init_schema() has two paths, both keyed off PRAGMA user_version:
+
+- A brand-new database (version 0) gets SCHEMA_SQL applied once via
+  executescript(). SCHEMA_SQL is always kept in its *current* shape, so a
+  fresh install jumps straight to SCHEMA_VERSION with nothing to migrate.
+- An existing database steps through MIGRATIONS one version at a time,
+  bumping user_version after each, so a partially-applied upgrade (an
+  interrupted run) resumes from where it stopped rather than skipping a
+  step. Re-running against an already-current database is a no-op.
+
+Adding a schema change therefore means two edits, not one: the new shape
+in SCHEMA_SQL (for fresh installs) *and* a MIGRATIONS entry (for the live
+database), plus a bump to SCHEMA_VERSION.
+
+Every connection turns foreign keys on explicitly -- SQLite defaults that
+off per-connection. Two consequences worth knowing before writing a
+migration:
+
+- FK enforcement is ON while migrations run, which makes SQLite validate
+  a REFERENCES target eagerly instead of tolerating a dangling one. A
+  migration that creates a table referencing another needs that other
+  table to already exist -- real databases always have it, but a
+  hand-rolled "old schema" test fixture may not.
+- Migration 7 (the role CHECK-constraint removal) does the full table-
+  rebuild dance and ends with an explicit PRAGMA foreign_keys = ON. A
+  pragma set inside executescript() outlives the statement that set it
+  and persists for the rest of that connection's life.
 """
 
 import sqlite3
