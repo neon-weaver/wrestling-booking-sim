@@ -54,7 +54,10 @@ _MISMATCH_SQUASH_WINDOW = (6, 10)
 
 @dataclass
 class MatchResult:
-    winner_id: int
+    # None for a no_contest -- nobody won, and the record layer
+    # (models.get_wrestler_record/get_tag_team_record) documents a NULL
+    # winner_id as counting toward neither a win nor a loss.
+    winner_id: int | None
     finish: str
     finisher_move: str | None = None
     duration_min: int | None = None
@@ -145,15 +148,40 @@ def _resolve_weighted_rng(participants: list[dict], rng_seed: int | None,
     sides = compute_win_probabilities(participants)
     chosen_idx = rng.choices(range(len(sides)), weights=[prob for *_rest, prob in sides], k=1)[0]
     _winning_team, winning_ids, _prob = sides[chosen_idx]
+
+    # winner_id stays the winning side's *first* member on purpose -- it's
+    # a representative stand-in for the side, not a claim about who scored
+    # the fall, and that convention is shared with manual tag booking
+    # (screens/matches.py's _refresh_winner_options stores members[0] the
+    # same way) and asserted by tests/test_resolution.py.
     winner = next(p for p in participants if p["wrestler_id"] == winning_ids[0])
 
-    finish_weights = _finish_weights(winner, is_title_match)
+    # Who actually *scores the fall* is a separate roll among the winning
+    # side, weighted by power score. Deriving this from `winner` instead
+    # (as this originally did) meant a tag team's second member could
+    # never contribute: the finishing move was always the first member's
+    # finisher, and only the first member's technique/brawling/hold-type
+    # finisher ever shaped the finish type, so a submission specialist
+    # tagging with a brawler read exactly like the brawler alone. In a
+    # singles match the winning side has one member, so this is the same
+    # person as `winner` and nothing changes.
+    winning_id_set = set(winning_ids)
+    winning_members = [p for p in participants if p["wrestler_id"] in winning_id_set]
+    member_weights = [_power_score(p) for p in winning_members]
+    if sum(member_weights) > 0:
+        fall_scorer = rng.choices(winning_members, weights=member_weights, k=1)[0]
+    else:
+        # Every member rated 0 across the board -- all-zero weights are
+        # something rng.choices rejects outright; fall back to an even pick.
+        fall_scorer = rng.choice(winning_members)
+
+    finish_weights = _finish_weights(fall_scorer, is_title_match)
     finish = rng.choices(list(finish_weights), weights=list(finish_weights.values()), k=1)[0]
 
     if finish in ("countout", "no_contest"):
         finisher_move = None
     else:
-        finisher_move = winner.get("finisher_name") or rng.choice(finishers.COMMON_FINISHERS)
+        finisher_move = fall_scorer.get("finisher_name") or rng.choice(finishers.COMMON_FINISHERS)
 
     avg_stamina = sum(_stat(p, "stamina") for p in participants) / len(participants)
     even_low = 4 + round(avg_stamina / 100 * 6)
@@ -174,7 +202,13 @@ def _resolve_weighted_rng(participants: list[dict], rng_seed: int | None,
     duration_min = round((rng.randint(low, high) + rng.randint(low, high)) / 2)
 
     return MatchResult(
-        winner_id=winner["wrestler_id"], finish=finish, finisher_move=finisher_move,
+        # A no_contest clears the winner the same way it clears the
+        # finisher above: the roll decided nobody won, so recording one
+        # anyway would land a phantom win and loss in every record and
+        # leaderboard query. countout keeps its winner -- someone
+        # legitimately won that one.
+        winner_id=None if finish == "no_contest" else winner["wrestler_id"],
+        finish=finish, finisher_move=finisher_move,
         duration_min=duration_min, resolution_mode="weighted_rng",
     )
 

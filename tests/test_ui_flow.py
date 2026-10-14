@@ -2160,6 +2160,74 @@ def run_summarize_feud_history_check():
     print("Summarize-feud-history check passed.")
 
 
+def run_no_contest_booking_check():
+    """A no_contest books with no winner at all, and lands in the DB as
+    winner_id NULL so get_wrestler_record counts it toward neither side.
+    The booking guard used to reject a None winner outright ("Winner must
+    be one of the selected participants"), which made a weighted_rng-rolled
+    no_contest unbookable and a manual one impossible to enter. Any other
+    finish with no winner must still be refused."""
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = Path(tmp) / "no_contest_test.db"
+        original_default = db.DEFAULT_DB_PATH
+        db.DEFAULT_DB_PATH = db_path
+
+        errors = []
+        with patch("tkinter.messagebox.showerror", side_effect=lambda t, m: errors.append((t, m))), \
+             patch("tkinter.messagebox.showinfo"), \
+             patch("tkinter.messagebox.askyesno", return_value=True):
+            try:
+                app = App()
+                a = models.create_wrestler(app.conn, ring_name="No Contest A", role="wrestler")
+                b = models.create_wrestler(app.conn, ring_name="No Contest B", role="wrestler")
+                show_id = models.create_show(app.conn, name="No Contest Show", show_date="2026-06-01")
+
+                matches_screen = app.matches_tab
+                matches_screen.refresh()
+                matches_screen.select_show(show_id)
+
+                row_a, row_b = matches_screen.participant_rows[0], matches_screen.participant_rows[1]
+                row_a["combo"].current(row_a["options_ids"].index(a))
+                matches_screen._on_participant_row_selected(row_a)
+                row_b["combo"].current(row_b["options_ids"].index(b))
+                matches_screen._on_participant_row_selected(row_b)
+
+                # A None winner on a decisive finish is still a real error.
+                matches_screen._select_winner_for_wrestler(None)
+                assert matches_screen.winner_wrestler_id is None
+                assert matches_screen.winner_combo.get() == "", \
+                    "clearing the winner must empty the combo, not leave a stale pick visible"
+                matches_screen.finish_var.set("pinfall")
+                matches_screen._on_book_or_save_match()
+                assert models.list_matches_for_show(app.conn, show_id) == [], \
+                    "a pinfall with no winner must not book"
+                assert errors and "No winner" in errors[-1][0], errors
+
+                # The same empty winner on a no_contest books fine.
+                matches_screen._select_winner_for_wrestler(None)
+                matches_screen.finish_var.set("no_contest")
+                matches_screen._on_book_or_save_match()
+
+                booked = models.list_matches_for_show(app.conn, show_id)
+                assert len(booked) == 1, f"expected the no_contest to book, got {len(booked)} matches"
+                assert booked[0]["finish"] == "no_contest"
+                assert booked[0]["winner_id"] is None, \
+                    f"a no_contest must store a NULL winner, got {booked[0]['winner_id']}"
+
+                # Neither wrestler gains a win or a loss from it.
+                for wrestler_id in (a, b):
+                    record = models.get_wrestler_record(app.conn, wrestler_id)
+                    assert record == {"wins": 0, "losses": 0, "total": 0}, \
+                        f"a no_contest must not move a record, got {record}"
+
+                app.conn.close()
+                app.destroy()
+            finally:
+                db.DEFAULT_DB_PATH = original_default
+
+    print("No-contest booking check passed.")
+
+
 def run_wikilink_grounding_roster_ui_check():
     """End to end through the real Roster screen: a [[Name]] reference to
     an already-created manager, typed into the Creative Direction field,
@@ -2252,3 +2320,4 @@ if __name__ == "__main__":
     run_add_to_feud_file_check()
     run_summarize_feud_history_check()
     run_wikilink_grounding_roster_ui_check()
+    run_no_contest_booking_check()

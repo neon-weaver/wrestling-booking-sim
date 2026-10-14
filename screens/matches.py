@@ -1146,6 +1146,11 @@ class MatchesScreen(ttk.Frame):
         wrestler's team entry in tag mode (since _winner_options always
         stores (label, representative_wrestler_id) regardless of mode)."""
         if wrestler_id is None:
+            # No winner (a no_contest, rolled or loaded for edit) -- clear
+            # the field rather than returning early, which would leave the
+            # previous pick visible in a locked preview that commits None.
+            self.winner_combo.set("")
+            self.winner_wrestler_id = None
             return
         idx = next((i for i, (_label, wid) in enumerate(self._winner_options) if wid == wrestler_id), -1)
         if idx >= 0:
@@ -1442,7 +1447,18 @@ class MatchesScreen(ttk.Frame):
                 messagebox.showerror("Invalid input", str(e))
                 return
 
-        if winner_id not in participant_ids:
+        if winner_id is None:
+            # A no_contest is the one finish with nobody to credit -- the
+            # record layer (models.get_wrestler_record) documents a NULL
+            # winner_id as counting toward neither a win nor a loss, so
+            # this has to be bookable rather than rejected as invalid.
+            if finish != "no_contest":
+                messagebox.showerror(
+                    "No winner selected",
+                    "Pick a winner, or set the finish to no_contest if the match had no result.",
+                )
+                return
+        elif winner_id not in participant_ids:
             messagebox.showerror("Invalid winner", "Winner must be one of the selected participants.")
             return
 

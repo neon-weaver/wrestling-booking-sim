@@ -394,7 +394,7 @@ def next_card_position(conn: sqlite3.Connection, show_id: int) -> int:
 # ── Matches ──────────────────────────────────────────────────────────────
 
 def record_match(conn: sqlite3.Connection, show_id: int, participants: list[dict],
-                  winner_id: int, finish: str, match_type: str = "singles",
+                  winner_id: int | None, finish: str, match_type: str = "singles",
                   title_id: int | None = None, feud_ids: list[int] | None = None,
                   finisher_move: str | None = None, duration_min: int | None = None,
                   notes: str | None = None, resolution_mode: str = "manual",
@@ -406,7 +406,10 @@ def record_match(conn: sqlite3.Connection, show_id: int, participants: list[dict
     feud_ids: zero or more feuds this match is attached to (match_feuds
     junction table -- a match isn't limited to one storyline).
     Does not itself touch title_reigns -- callers with a title_id decide
-    whether to call transfer_title()/vacate_title() based on the finish."""
+    whether to call transfer_title()/vacate_title() based on the finish.
+    winner_id is None for a no_contest -- nobody won, and both
+    get_wrestler_record and get_tag_team_record treat a NULL winner as
+    counting toward neither a win nor a loss."""
     if match_order is None:
         match_order = next_card_position(conn, show_id)
 

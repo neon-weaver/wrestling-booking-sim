@@ -4,8 +4,9 @@ tests/test_resolution.py
 resolve_match() manual-mode behavior, plus real coverage of the
 weighted_rng resolver: determinism via rng_seed, the squared win curve
 and compute_win_probabilities, tag-match team aggregation, style-driven
-finish selection, title-match decisiveness, finisher_move defaulting, and
-mismatch-driven duration bounds.
+finish selection, title-match decisiveness, finisher_move defaulting,
+mismatch-driven duration bounds, the winning side's fall-scorer roll, and
+the no-winner contract for a no_contest.
 """
 
 import sys
@@ -105,10 +106,17 @@ def run_compute_win_probabilities_shape_check():
 
     expected = {ids[0]: prob for _team, ids, prob in compute_win_probabilities(singles)}
     wins = {1: 0, 2: 0}
+    decisive = 0
     for seed in range(400):
         result = resolve_match(singles, mode="weighted_rng", rng_seed=seed)
+        if result.winner_id is None:
+            # A rolled no_contest credits nobody, so it isn't evidence
+            # either way about the side-selection weighting this is
+            # measuring -- compare against the decisive rolls only.
+            continue
+        decisive += 1
         wins[result.winner_id] += 1
-    observed = wins[1] / 400
+    observed = wins[1] / decisive
     assert abs(observed - expected[1]) < 0.08, f"expected ~{expected[1]:.2f}, observed {observed:.2f}"
 
     print("compute_win_probabilities shape check passed.")
@@ -161,14 +169,22 @@ def run_weighted_rng_tag_team_check():
     participants = team_a + team_b
 
     a_wins = 0
+    decisive = 0
     for seed in range(200):
         result = resolve_match(participants, mode="weighted_rng", rng_seed=seed)
+        if result.winner_id is None:
+            # A rolled no_contest credits no side at all -- see
+            # run_no_contest_has_no_winner_check. Not evidence about the
+            # handicap weighting this is measuring.
+            continue
+        decisive += 1
         assert result.winner_id in (1, 3), f"unexpected winner_id {result.winner_id}"
         if result.winner_id == 1:
             a_wins += 1
         else:
             assert result.winner_id != 2, "winner_id must be the winning team's first member, not the second"
-    assert a_wins > 120, f"expected the 2-on-1 team to win more often, team A won {a_wins}/200"
+    assert a_wins / decisive > 0.6, \
+        f"expected the 2-on-1 team to win more often, team A won {a_wins}/{decisive} decisive rolls"
 
     print("Weighted-rng tag-team check passed.")
 
@@ -325,6 +341,94 @@ def run_mismatch_duration_check():
     print("Mismatch-duration check passed.")
 
 
+def run_tag_team_fall_scorer_check():
+    """Who scores the fall is rolled among the winning side, separately
+    from winner_id (which stays the side's first member by convention --
+    see run_weighted_rng_tag_team_check). Stress-run across many seeds
+    rather than trusting one pass: the bug this guards against was total
+    (the second member's finisher appeared in 0 of 3000 rolls) yet
+    invisible to every single-roll assertion."""
+    participants = [
+        {"wrestler_id": 1, "team": "A", "finisher_name": "Alpha Bomb"},
+        {"wrestler_id": 2, "team": "A", "finisher_name": "Beta Drop"},
+        {"wrestler_id": 3, "team": "B", "finisher_name": "Gamma Slam"},
+        {"wrestler_id": 4, "team": "B", "finisher_name": "Delta Lock"},
+    ]
+    seen_finishers = set()
+    for seed in range(600):
+        result = resolve_match(participants, mode="weighted_rng", rng_seed=seed)
+        assert result.winner_id in (1, 3, None), \
+            f"winner_id must stay the winning side's first member (or None), got {result.winner_id}"
+        if result.finisher_move is not None:
+            seen_finishers.add(result.finisher_move)
+
+    for move in ("Alpha Bomb", "Beta Drop", "Gamma Slam", "Delta Lock"):
+        assert move in seen_finishers, \
+            f"{move!r} never scored a fall across 600 seeds -- a tag partner is locked out"
+
+    # The partner's fighting style must actually reach the finish-type
+    # weighting, not just their finisher name. Two submission specialists
+    # should submit more often than one paired with a pure brawler.
+    def _submission_rate(team_a):
+        team_b = [
+            {"wrestler_id": 3, "team": "B", "strength": 20, "technique": 20, "striking": 20,
+             "brawling": 20, "aerial": 20, "psychology": 20},
+            {"wrestler_id": 4, "team": "B", "strength": 20, "technique": 20, "striking": 20,
+             "brawling": 20, "aerial": 20, "psychology": 20},
+        ]
+        subs = sum(
+            1 for seed in range(600)
+            if resolve_match(team_a + team_b, mode="weighted_rng", rng_seed=seed).finish == "submission"
+        )
+        return subs / 600
+
+    specialist = {"wrestler_id": 1, "team": "A", "strength": 60, "technique": 100, "striking": 60,
+                   "brawling": 10, "aerial": 60, "psychology": 60, "finisher_name": "Sharpshooter"}
+    second_specialist = {"wrestler_id": 2, "team": "A", "strength": 60, "technique": 100, "striking": 60,
+                          "brawling": 10, "aerial": 60, "psychology": 60, "finisher_name": "Crossface"}
+    brawler_partner = {"wrestler_id": 2, "team": "A", "strength": 60, "technique": 10, "striking": 60,
+                        "brawling": 100, "aerial": 60, "psychology": 60, "finisher_name": "Lariat"}
+
+    both_specialists = _submission_rate([specialist, second_specialist])
+    mixed = _submission_rate([specialist, brawler_partner])
+    assert both_specialists > mixed + 0.05, \
+        f"a tag partner's style should reach the finish weighting: {both_specialists} vs {mixed}"
+
+    print("Tag-team fall-scorer check passed.")
+
+
+def run_no_contest_has_no_winner_check():
+    """A rolled no_contest must carry no winner. models.get_wrestler_record
+    and get_tag_team_record both document a NULL winner_id as counting
+    toward neither a win nor a loss, so returning one anyway booked a
+    phantom win and loss into every record and leaderboard query. Every
+    other finish (countout included -- someone legitimately won that one)
+    must still name a winner."""
+    participants = [
+        {"wrestler_id": 1, "strength": 60, "technique": 50, "striking": 50,
+         "brawling": 90, "aerial": 50, "psychology": 50, "finisher_name": "Lariat"},
+        {"wrestler_id": 2, "strength": 55, "technique": 50, "striking": 50,
+         "brawling": 85, "aerial": 50, "psychology": 50, "finisher_name": "Spear"},
+    ]
+    saw_no_contest = False
+    saw_countout = False
+    for seed in range(1500):
+        result = resolve_match(participants, mode="weighted_rng", rng_seed=seed)
+        if result.finish == "no_contest":
+            saw_no_contest = True
+            assert result.winner_id is None, \
+                f"no_contest must have no winner, got winner_id={result.winner_id}"
+        else:
+            assert result.winner_id in (1, 2), \
+                f"{result.finish} must still name a winner, got {result.winner_id}"
+            if result.finish == "countout":
+                saw_countout = True
+    assert saw_no_contest, "expected at least one no_contest across 1500 seeds to exercise the branch"
+    assert saw_countout, "expected at least one countout to confirm it still keeps its winner"
+
+    print("No-contest-has-no-winner check passed.")
+
+
 def run_finish_weights_guard_check():
     """resolution.py deliberately doesn't import screens/matches.py (domain
     logic shouldn't depend on UI), so _FINISH_WEIGHTS duplicates its
@@ -344,6 +448,8 @@ if __name__ == "__main__":
     run_compute_win_probabilities_shape_check()
     run_weighted_rng_win_probability_check()
     run_weighted_rng_tag_team_check()
+    run_tag_team_fall_scorer_check()
+    run_no_contest_has_no_winner_check()
     run_style_driven_finish_check()
     run_no_finisher_on_countout_or_no_contest_check()
     run_title_match_decisiveness_check()
